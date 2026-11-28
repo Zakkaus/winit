@@ -7,7 +7,7 @@ use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
-    NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSResponder,
+    NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType, NSResponder,
     NSTextInputClient, NSTextInputContextKeyboardSelectionDidChangeNotification, NSTrackingRectTag,
     NSView, NSViewFrameDidChangeNotification,
 };
@@ -420,11 +420,30 @@ declare_class!(
 
             let is_control = string.chars().next().is_some_and(|c| c.is_control());
 
-            // Commit only if we have marked text.
             if unsafe { self.hasMarkedText() } && self.is_ime_enabled() && !is_control {
                 self.queue_event(WindowEvent::Ime(Ime::Preedit(String::new(), None)));
                 self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
                 self.ivars().ime_state.set(ImeState::Committed);
+            } else if self.ivars().ime_allowed.get() && !is_control {
+                // Without marked text, the input method can still insert text of its own, as
+                // Pinyin does with punctuation the keyboard layout types differently. That is a
+                // commit, unless it is the key's own text, which its key event carries.
+                let mtm = MainThreadMarker::from(self);
+                let key = NSApplication::sharedApplication(mtm)
+                    .currentEvent()
+                    .filter(|event| unsafe { event.r#type() } == NSEventType::KeyDown);
+                if key.as_deref().is_some_and(|event| is_key_text(event, &string)) {
+                    return;
+                }
+                if self.ivars().ime_state.get() == ImeState::Disabled {
+                    *self.ivars().input_source.borrow_mut() = self.current_input_source();
+                    self.queue_event(WindowEvent::Ime(Ime::Enabled));
+                }
+                self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                // The key that caused it is not forwarded.
+                if key.is_some() {
+                    self.ivars().ime_state.set(ImeState::Committed);
+                }
             }
         }
 
@@ -886,8 +905,9 @@ impl WinitView {
     /// `keyDown:` and the input-source notification both call this, whichever comes first;
     /// the other finds the source already recorded and does nothing, so `Disabled` is sent once.
     /// The composition is ended in AppKit too, as disallowing input methods does, or its text
-    /// can stay marked there. Our state is clear first, so a commit the old input method sends
-    /// on deactivation or while discarding finds no marked text and is dropped.
+    /// can stay marked there. Our marked text is clear first, so a commit the old input method
+    /// sends on deactivation or while discarding is reported after `Disabled`, without a
+    /// preedit; the state stays `Disabled`, so the key being handled is still forwarded.
     fn leave_changed_input_source(&self) {
         let current_input_source = self.current_input_source();
         let mut prev_input_source = self.ivars().input_source.borrow_mut();
@@ -897,11 +917,11 @@ impl WinitView {
         *prev_input_source = current_input_source;
         drop(prev_input_source);
         *self.ivars().marked_text.borrow_mut() = NSMutableAttributedString::new();
-        self.ivars().ime_state.set(ImeState::Disabled);
         self.queue_event(WindowEvent::Ime(Ime::Disabled));
         if let Some(input_context) = self.inputContext() {
             input_context.discardMarkedText();
         }
+        self.ivars().ime_state.set(ImeState::Disabled);
     }
 
     fn current_input_source(&self) -> String {
@@ -952,8 +972,8 @@ impl WinitView {
         }
 
         // End the input method's own composition too, or its candidate window stays open and
-        // the next key continues the old text. Our state is already clear, so a commit the
-        // input method sends while discarding finds no marked text and is dropped.
+        // the next key continues the old text. Input methods are already disallowed, so a
+        // commit the input method sends while discarding is dropped.
         if let Some(input_context) = self.inputContext() {
             input_context.discardMarkedText();
         }
@@ -1203,6 +1223,13 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
     } else {
         event.copy()
     }
+}
+
+/// Whether `text` is what the key event itself types, with or without its modifiers (Option
+/// as Alt types the latter).
+fn is_key_text(event: &NSEvent, text: &str) -> bool {
+    let typed = unsafe { [event.characters(), event.charactersIgnoringModifiers()] };
+    typed.into_iter().flatten().any(|typed| typed.to_string() == text)
 }
 
 fn is_command(event: &NSEvent) -> bool {
