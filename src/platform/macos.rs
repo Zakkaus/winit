@@ -503,12 +503,12 @@ pub trait ActiveEventLoopExtMacOS {
     /// Intercept native Quit (`-[NSApplication terminate:]`) so that the application can clean
     /// up before it exits.
     ///
-    /// The first Quit request sends `map(reason)` through `proxy`. An ordinary request is
-    /// cancelled, as are the requests that arrive before [`finish_quit`](Self::finish_quit). A
-    /// [`QuitReason::System`] request is answered `NSTerminateLater` instead, so log out, restart
-    /// and shut down are never refused; AppKit then runs its modal-panel run loop until
-    /// `finish_quit`. A system request while an ordinary one drains sends `map` again with
-    /// [`QuitReason::System`]. Without this hook, AppKit exits as soon as Quit is chosen.
+    /// Before [`finish_quit`](Self::finish_quit), each ordinary request sends `map(reason)`
+    /// through `proxy` and is cancelled in AppKit, unless a system request is pending. This
+    /// lets the user try again after dismissing an application confirmation. A system request
+    /// sends `map(QuitReason::System)` and is answered `NSTerminateLater`, so AppKit runs its
+    /// modal-panel run loop until `finish_quit`. A system request upgrades a pending ordinary
+    /// request. Without this hook, AppKit exits as soon as Quit is chosen.
     ///
     /// # Panics
     ///

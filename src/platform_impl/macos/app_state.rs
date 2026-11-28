@@ -216,10 +216,10 @@ impl ApplicationDelegate {
         }
     }
 
-    /// Forward the first request to the application. An ordinary request is cancelled, and
-    /// `complete_quit` re-issues it; a system request is never refused: AppKit waits for
-    /// `complete_quit`'s reply instead. Repeats are cancelled while the application drains,
-    /// except that a system request upgrades a pending ordinary one.
+    /// Forward ordinary requests until the app finishes or a system request takes precedence.
+    /// Cancel each ordinary request in AppKit; `complete_quit` reissues it when the app accepts.
+    /// A system request upgrades a pending ordinary one, and AppKit waits for
+    /// `complete_quit`'s reply instead of cancelling it.
     fn should_terminate(&self) -> NSApplicationTerminateReply {
         use NSApplicationTerminateReply as Reply;
 
@@ -231,6 +231,10 @@ impl ApplicationDelegate {
             (QuitState::Armed, QuitReason::Ordinary) => {
                 request();
                 (QuitState::Draining(reason), "intercept", Reply::NSTerminateCancel)
+            },
+            (state @ QuitState::Draining(QuitReason::Ordinary), QuitReason::Ordinary) => {
+                request();
+                (state, "veto", Reply::NSTerminateCancel)
             },
             (QuitState::Armed | QuitState::Draining(QuitReason::Ordinary), QuitReason::System) => {
                 request();
