@@ -5,14 +5,15 @@ use std::time::Instant;
 use std::{fmt, mem};
 
 use objc2::rc::Retained;
-use objc2::{declare_class, msg_send, msg_send_id, mutability, ClassType, DeclaredClass};
+use objc2::runtime::AnyObject;
+use objc2::{declare_class, msg_send, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSRunningApplication,
+    NSApplicationTerminateReply, NSMenu, NSMenuItem, NSRunningApplication,
 };
 use objc2_foundation::{
     MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSObject,
-    NSObjectProtocol,
+    NSObjectProtocol, NSString,
 };
 
 use super::event_handler::EventHandler;
@@ -48,6 +49,7 @@ pub(super) struct AppState {
     pending_redraw: RefCell<Vec<WindowId>>,
     after_handler: AfterHandler,
     quit: QuitHook,
+    new_window: NewWindowHook,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -83,6 +85,20 @@ declare_class!(
         fn app_will_terminate(&self, notification: &NSNotification) {
             self.will_terminate(notification)
         }
+
+        #[method_id(applicationDockMenu:)]
+        fn app_dock_menu(&self, _sender: &NSApplication) -> Option<Retained<NSMenu>> {
+            self.ivars().new_window.dock_menu.borrow().clone()
+        }
+    }
+
+    unsafe impl ApplicationDelegate {
+        #[method(winitNewWindow:)]
+        fn new_window_chosen(&self, _sender: Option<&AnyObject>) {
+            if let Some(request) = self.ivars().new_window.request.borrow().as_ref() {
+                request();
+            }
+        }
     }
 );
 
@@ -113,6 +129,7 @@ impl ApplicationDelegate {
             pending_redraw: RefCell::new(vec![]),
             after_handler: AfterHandler::default(),
             quit: QuitHook::default(),
+            new_window: NewWindowHook::default(),
         });
         unsafe { msg_send_id![super(this), init] }
     }
@@ -193,6 +210,34 @@ impl ApplicationDelegate {
         quit.state.set(QuitState::Finishing(reason));
         let this = self.retain();
         self.run_after_handler(move || this.complete_quit());
+    }
+
+    pub fn intercept_new_window(&self, request: impl Fn() + 'static) {
+        let mut slot = self.ivars().new_window.request.borrow_mut();
+        assert!(slot.is_none(), "New Window is already intercepted");
+        *slot = Some(Box::new(request));
+    }
+
+    pub fn set_new_window_title(&self, title: &str) {
+        let hook = &self.ivars().new_window;
+        let title = NSString::from_str(title);
+        let mut items = hook.items.borrow_mut();
+        if !items.is_empty() {
+            // SAFETY: On the main thread.
+            items.iter().for_each(|item| unsafe { item.setTitle(&title) });
+            return;
+        }
+        let mtm = MainThreadMarker::from(self);
+        let target: &AnyObject = self;
+        let item = || menu::action_item(mtm, &title, sel!(winitNewWindow:), target);
+        let dock_menu = NSMenu::new(mtm);
+        items.push(item());
+        dock_menu.addItem(&items[0]);
+        *hook.dock_menu.borrow_mut() = Some(dock_menu);
+        if self.ivars().default_menu {
+            items.push(item());
+            menu::insert_into_app_menu(&NSApplication::sharedApplication(mtm), &items[1]);
+        }
     }
 
     fn complete_quit(&self) {
@@ -617,6 +662,23 @@ struct QuitHook {
 impl fmt::Debug for QuitHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("QuitHook").field("state", &self.state).finish_non_exhaustive()
+    }
+}
+
+/// The New Window items installed by `set_new_window_title` and the request they send.
+#[derive(Default)]
+struct NewWindowHook {
+    request: RefCell<Option<Box<dyn Fn()>>>,
+    /// The Dock menu's item, then the application menu's if any.
+    items: RefCell<Vec<Retained<NSMenuItem>>>,
+    dock_menu: RefCell<Option<Retained<NSMenu>>>,
+}
+
+impl fmt::Debug for NewWindowHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewWindowHook")
+            .field("items", &self.items.borrow().len())
+            .finish_non_exhaustive()
     }
 }
 

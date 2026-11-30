@@ -528,6 +528,25 @@ pub trait ActiveEventLoopExtMacOS {
     ///
     /// Panics if no intercepted Quit request is pending.
     fn finish_quit(&self);
+    /// Send `event()` through `proxy` each time the user chooses New Window from the
+    /// application menu or the Dock menu.
+    ///
+    /// The items appear once [`set_new_window_title`](Self::set_new_window_title) names them.
+    /// They have no key equivalent, so the application's own shortcut handling is unchanged.
+    ///
+    /// # Panics
+    ///
+    /// Panics if New Window is already intercepted.
+    fn intercept_new_window<T: 'static, F: Fn() -> T + 'static>(
+        &self,
+        proxy: EventLoopProxy<T>,
+        event: F,
+    );
+    /// Show the New Window items with `title`, or retitle them.
+    ///
+    /// The Dock menu always gets the item. The application menu gets it after About only
+    /// with the default menu ([`EventLoopBuilderExtMacOS::with_default_menu`]).
+    fn set_new_window_title(&self, title: &str);
 }
 
 impl ActiveEventLoopExtMacOS for ActiveEventLoop {
@@ -563,6 +582,20 @@ impl ActiveEventLoopExtMacOS for ActiveEventLoop {
 
     fn finish_quit(&self) {
         self.p.finish_quit()
+    }
+
+    fn intercept_new_window<T: 'static, F: Fn() -> T + 'static>(
+        &self,
+        proxy: EventLoopProxy<T>,
+        event: F,
+    ) {
+        self.p.intercept_new_window(move || {
+            let _ = proxy.send_event(event());
+        })
+    }
+
+    fn set_new_window_title(&self, title: &str) {
+        self.p.set_new_window_title(title)
     }
 }
 

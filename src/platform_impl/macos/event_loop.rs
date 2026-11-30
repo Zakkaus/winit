@@ -161,6 +161,14 @@ impl ActiveEventLoop {
         self.delegate.finish_quit()
     }
 
+    pub(crate) fn intercept_new_window(&self, request: impl Fn() + 'static) {
+        self.delegate.intercept_new_window(request)
+    }
+
+    pub(crate) fn set_new_window_title(&self, title: &str) {
+        self.delegate.set_new_window_title(title)
+    }
+
     pub(crate) fn hide_application(&self) {
         NSApplication::sharedApplication(self.mtm).hide(None)
     }

@@ -1,5 +1,5 @@
 use objc2::rc::Retained;
-use objc2::runtime::Sel;
+use objc2::runtime::{AnyObject, Sel};
 use objc2::sel;
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::{ns_string, MainThreadMarker, NSProcessInfo, NSString};
@@ -84,6 +84,43 @@ pub fn initialize(app: &NSApplication) {
 
     unsafe { app.setServicesMenu(Some(&services_menu)) };
     app.setMainMenu(Some(&menubar));
+}
+
+/// An item that sends `action` to `target`, with no key equivalent. AppKit holds `target`
+/// weakly, so the caller keeps it alive while the item is in a menu.
+pub fn action_item(
+    mtm: MainThreadMarker,
+    title: &NSString,
+    action: Sel,
+    target: &AnyObject,
+) -> Retained<NSMenuItem> {
+    let item = menu_item(mtm, title, Some(action), None);
+    // SAFETY: `target` implements `action`, and the caller keeps it alive.
+    unsafe { item.setTarget(Some(target)) };
+    item
+}
+
+/// Insert `item` and a separator into the application menu, after About and its separator as
+/// `initialize` lays them out. Does nothing without a main menu or an application menu.
+pub fn insert_into_app_menu(app: &NSApplication, item: &NSMenuItem) {
+    let mtm = MainThreadMarker::from(app);
+    // SAFETY: On the main thread; index 0 exists once the bar has an item.
+    let app_menu = unsafe {
+        app.mainMenu()
+            .filter(|bar| bar.numberOfItems() > 0)
+            .and_then(|bar| bar.itemAtIndex(0))
+            .and_then(|app_item| app_item.submenu())
+    };
+    let Some(app_menu) = app_menu else {
+        return;
+    };
+    // SAFETY: On the main thread; `index` is at most the item count, so both inserts are in
+    // range.
+    unsafe {
+        let index = app_menu.numberOfItems().min(2);
+        app_menu.insertItem_atIndex(item, index);
+        app_menu.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), index + 1);
+    }
 }
 
 fn menu_item(
