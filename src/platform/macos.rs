@@ -175,6 +175,13 @@ pub trait WindowExtMacOS {
     /// bar with it, so a translucent color keeps the title bar matching translucent content.
     /// [`Window::set_transparent`] resets it, so set it after that call.
     fn set_background_color(&self, color: [u8; 4]);
+
+    /// Snap each step of a live resize to `snap`'s grid: the content keeps `base` plus whole
+    /// cells. AppKit keeps window frames in whole points, so a grid size that is not a whole
+    /// number of points is rounded up, leaving less than one point over. `None` leaves live
+    /// resizes to the system. Zoom, fullscreen and tiling are not live resizes and keep the
+    /// size the system picks.
+    fn set_resize_snap(&self, snap: Option<ResizeSnap>);
 }
 
 impl WindowExtMacOS for Window {
@@ -261,6 +268,35 @@ impl WindowExtMacOS for Window {
     #[inline]
     fn set_background_color(&self, color: [u8; 4]) {
         self.window.maybe_queue_on_main(move |w| w.set_background_color(color))
+    }
+
+    #[inline]
+    fn set_resize_snap(&self, snap: Option<ResizeSnap>) {
+        self.window.maybe_queue_on_main(move |w| w.set_resize_snap(snap))
+    }
+}
+
+/// The grid a live resize snaps to; see [`WindowExtMacOS::set_resize_snap`]. Both fields are in
+/// physical pixels, as `[width, height]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResizeSnap {
+    /// The content size around the cells, such as padding.
+    pub base: [u32; 2],
+    /// One cell.
+    pub cell: [u32; 2],
+}
+
+impl ResizeSnap {
+    /// The largest size within `size` that is `base` plus at least one whole cell. An axis too
+    /// small for one cell keeps its size.
+    pub(crate) fn fit(&self, size: [u32; 2]) -> [u32; 2] {
+        std::array::from_fn(|axis| {
+            let cell = self.cell[axis].max(1);
+            match size[axis].checked_sub(self.base[axis]) {
+                Some(room) if room >= cell => self.base[axis] + room / cell * cell,
+                _ => size[axis],
+            }
+        })
     }
 }
 
