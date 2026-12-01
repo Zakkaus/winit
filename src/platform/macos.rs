@@ -170,6 +170,11 @@ pub trait WindowExtMacOS {
 
     /// Getter for the [`WindowExtMacOS::set_borderless_game`].
     fn is_borderless_game(&self) -> bool;
+
+    /// Set the window's background color, as straight sRGB with alpha. AppKit draws the title
+    /// bar with it, so a translucent color keeps the title bar matching translucent content.
+    /// [`Window::set_transparent`] resets it, so set it after that call.
+    fn set_background_color(&self, color: [u8; 4]);
 }
 
 impl WindowExtMacOS for Window {
@@ -251,6 +256,11 @@ impl WindowExtMacOS for Window {
     #[inline]
     fn is_borderless_game(&self) -> bool {
         self.window.maybe_wait_on_main(|w| w.is_borderless_game())
+    }
+
+    #[inline]
+    fn set_background_color(&self, color: [u8; 4]) {
+        self.window.maybe_queue_on_main(move |w| w.set_background_color(color))
     }
 }
 

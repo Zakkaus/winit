@@ -1867,6 +1867,19 @@ impl WindowExtMacOS for WindowDelegate {
     fn is_borderless_game(&self) -> bool {
         self.ivars().is_borderless_game.get()
     }
+
+    fn set_background_color(&self, [red, green, blue, alpha]: [u8; 4]) {
+        let channel = |value: u8| CGFloat::from(value) / 255.0;
+        let color = unsafe {
+            NSColor::colorWithSRGBRed_green_blue_alpha(
+                channel(red),
+                channel(green),
+                channel(blue),
+                channel(alpha),
+            )
+        };
+        self.window().setBackgroundColor(Some(&color));
+    }
 }
 
 const DEFAULT_STANDARD_FRAME: NSRect =
