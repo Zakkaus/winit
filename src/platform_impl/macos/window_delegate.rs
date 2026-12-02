@@ -21,7 +21,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     ns_string, CGFloat, MainThreadMarker, NSArray, NSCopying, NSDictionary, NSKeyValueChangeKey,
-    NSKeyValueChangeNewKey, NSKeyValueChangeOldKey, NSKeyValueObservingOptions, NSObject,
+    NSKeyValueChangeNewKey, NSKeyValueChangeOldKey, NSKeyValueObservingOptions, NSNumber, NSObject,
     NSObjectNSDelayedPerforming, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint,
     NSRange, NSRect, NSSize, NSString,
 };
@@ -1903,7 +1903,7 @@ impl WindowExtMacOS for WindowDelegate {
         self.ivars().resize_snap.set(snap);
     }
 
-    fn show_context_menu(&self, items: &[&str], selection: Option<&str>) {
+    fn show_context_menu(&self, items: &[(&str, usize)], selection: Option<&str>) {
         let view = self.view();
         let Some(event) = view.last_press() else {
             return;
@@ -1942,10 +1942,13 @@ impl WindowExtMacOS for WindowDelegate {
             },
         };
         let target: &AnyObject = app_delegate;
-        for (index, title) in items.iter().enumerate() {
+        // The choice reaches the window that showed the menu, even after another one showed.
+        let window = NSNumber::new_usize(self.id().0);
+        for &(title, tag) in items {
             let title = NSString::from_str(title);
             let item = menu::action_item(mtm, &title, sel!(winitContextMenuItem:), target);
-            unsafe { item.setTag(index as isize) };
+            unsafe { item.setTag(tag as isize) };
+            unsafe { item.setRepresentedObject(Some(&window)) };
             menu.addItem(&item);
         }
         // The menu tracks in a nested run loop, which must not run inside an event handler.

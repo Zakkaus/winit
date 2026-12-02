@@ -12,8 +12,8 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSMenu, NSMenuItem, NSRunningApplication,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSObject,
-    NSObjectProtocol, NSString,
+    MainThreadMarker, NSAppleEventDescriptor, NSAppleEventManager, NSNotification, NSNumber,
+    NSObject, NSObjectProtocol, NSString,
 };
 
 use super::event_handler::EventHandler;
@@ -103,11 +103,16 @@ declare_class!(
 
         #[method(winitContextMenuItem:)]
         fn context_menu_item_chosen(&self, sender: &NSMenuItem) {
-            let index = unsafe { sender.tag() };
-            if let (Some(request), Ok(index)) =
-                (self.ivars().context_menu.request.borrow().as_ref(), usize::try_from(index))
+            let tag = usize::try_from(unsafe { sender.tag() });
+            // `show_context_menu` gives each of its items the window's id as an NSNumber.
+            let window = unsafe { sender.representedObject() }.map(|object| {
+                let number: *const NSNumber = Retained::as_ptr(&object).cast();
+                unsafe { &*number }.as_usize()
+            });
+            if let (Some(request), Some(window), Ok(tag)) =
+                (self.ivars().context_menu.request.borrow().as_ref(), window, tag)
             {
-                request(index);
+                request(RootWindowId(WindowId(window)), tag);
             }
         }
     }
@@ -230,7 +235,7 @@ impl ApplicationDelegate {
         *slot = Some(Box::new(request));
     }
 
-    pub fn intercept_context_menu(&self, request: impl Fn(usize) + 'static) {
+    pub fn intercept_context_menu(&self, request: impl Fn(RootWindowId, usize) + 'static) {
         let mut slot = self.ivars().context_menu.request.borrow_mut();
         assert!(slot.is_none(), "context menus are already intercepted");
         *slot = Some(Box::new(request));
@@ -692,13 +697,13 @@ struct NewWindowHook {
     dock_menu: RefCell<Option<Retained<NSMenu>>>,
 }
 
-/// The request a context menu's own item sends with its index.
+/// The request a context menu's own item sends with its window and tag.
 #[derive(Default)]
 struct ContextMenuHook {
     request: RefCell<Option<ContextMenuRequest>>,
 }
 
-type ContextMenuRequest = Box<dyn Fn(usize)>;
+type ContextMenuRequest = Box<dyn Fn(RootWindowId, usize)>;
 
 impl fmt::Debug for ContextMenuHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -165,7 +165,10 @@ impl ActiveEventLoop {
         self.delegate.intercept_new_window(request)
     }
 
-    pub(crate) fn intercept_context_menu(&self, request: impl Fn(usize) + 'static) {
+    pub(crate) fn intercept_context_menu(
+        &self,
+        request: impl Fn(crate::window::WindowId, usize) + 'static,
+    ) {
         self.delegate.intercept_context_menu(request)
     }
 
