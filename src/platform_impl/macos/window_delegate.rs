@@ -13,16 +13,17 @@ use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClas
 use objc2_app_kit::{
     NSAppKitVersionNumber, NSAppKitVersionNumber10_12, NSAppearance, NSAppearanceCustomization,
     NSAppearanceNameAqua, NSApplication, NSApplicationPresentationOptions, NSBackingStoreType,
-    NSColor, NSDraggingDestination, NSFilenamesPboardType, NSPasteboard,
-    NSRequestUserAttentionType, NSScreen, NSView, NSWindow, NSWindowButton, NSWindowDelegate,
-    NSWindowFullScreenButton, NSWindowLevel, NSWindowOcclusionState, NSWindowOrderingMode,
-    NSWindowSharingType, NSWindowStyleMask, NSWindowTabbingMode, NSWindowTitleVisibility,
+    NSColor, NSDraggingDestination, NSEvent, NSFilenamesPboardType, NSFont, NSMenu, NSMenuItem,
+    NSPasteboard, NSRequestUserAttentionType, NSScreen, NSTextView, NSView, NSWindow,
+    NSWindowButton, NSWindowDelegate, NSWindowFullScreenButton, NSWindowLevel,
+    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowSharingType, NSWindowStyleMask,
+    NSWindowTabbingMode, NSWindowTitleVisibility,
 };
 use objc2_foundation::{
     ns_string, CGFloat, MainThreadMarker, NSArray, NSCopying, NSDictionary, NSKeyValueChangeKey,
     NSKeyValueChangeNewKey, NSKeyValueChangeOldKey, NSKeyValueObservingOptions, NSObject,
     NSObjectNSDelayedPerforming, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint,
-    NSRect, NSSize, NSString,
+    NSRange, NSRect, NSSize, NSString,
 };
 use tracing::{trace, warn};
 
@@ -32,7 +33,7 @@ use super::monitor::{self, flip_window_screen_coordinates, get_display_id};
 use super::observer::RunLoop;
 use super::view::WinitView;
 use super::window::WinitWindow;
-use super::{ffi, Fullscreen, MonitorHandle, OsError, WindowId};
+use super::{ffi, menu, Fullscreen, MonitorHandle, OsError, WindowId};
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Position, Size};
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
 use crate::event::{InnerSizeWriter, WindowEvent};
@@ -97,6 +98,8 @@ pub(crate) struct State {
     resize_increments: Cell<NSSize>,
     /// The grid each live resize step snaps to.
     resize_snap: Cell<Option<ResizeSnap>>,
+    /// The hidden text view behind the latest context menu's system items.
+    selection_view: RefCell<Option<Retained<NSTextView>>>,
     /// Whether the window is showing decorations.
     decorations: Cell<bool>,
     resizable: Cell<bool>,
@@ -737,6 +740,7 @@ impl WindowDelegate {
             previous_scale_factor: Cell::new(scale_factor),
             resize_increments: Cell::new(resize_increments),
             resize_snap: Cell::new(None),
+            selection_view: RefCell::new(None),
             decorations: Cell::new(attrs.decorations),
             resizable: Cell::new(attrs.resizable),
             maximized: Cell::new(attrs.maximized),
@@ -1898,6 +1902,90 @@ impl WindowExtMacOS for WindowDelegate {
     fn set_resize_snap(&self, snap: Option<ResizeSnap>) {
         self.ivars().resize_snap.set(snap);
     }
+
+    fn show_context_menu(&self, items: &[&str], selection: Option<&str>) {
+        let view = self.view();
+        let Some(event) = view.last_press() else {
+            return;
+        };
+        let mtm = MainThreadMarker::from(self);
+        let app_delegate = &self.ivars().app_delegate;
+        if let Some(old) = self.ivars().selection_view.take() {
+            unsafe { old.removeFromSuperview() };
+        }
+        let menu = NSMenu::new(mtm);
+        let anchor = match selection.and_then(|text| selection_view(&view, &event, text)) {
+            Some(text_view) => {
+                // The system's Look Up and Translate items are the ones that target themselves.
+                if let Some(system) = unsafe { text_view.menuForEvent(&event) } {
+                    for item in unsafe { system.itemArray() }.iter() {
+                        let target = unsafe { item.target() };
+                        if target.is_some_and(|target| {
+                            ptr::eq(Retained::as_ptr(&target).cast::<NSMenuItem>(), item)
+                        }) {
+                            unsafe { system.removeItem(item) };
+                            menu.addItem(item);
+                        }
+                    }
+                }
+                if unsafe { menu.numberOfItems() } > 0 {
+                    menu.addItem(&NSMenuItem::separatorItem(mtm));
+                }
+                let anchor = Retained::into_super(Retained::into_super(text_view.clone()));
+                *self.ivars().selection_view.borrow_mut() = Some(text_view);
+                anchor
+            },
+            None => {
+                // AppKit would add AutoFill for the view's text input client.
+                unsafe { menu.setAllowsContextMenuPlugIns(false) };
+                Retained::into_super(view)
+            },
+        };
+        let target: &AnyObject = app_delegate;
+        for (index, title) in items.iter().enumerate() {
+            let title = NSString::from_str(title);
+            let item = menu::action_item(mtm, &title, sel!(winitContextMenuItem:), target);
+            unsafe { item.setTag(index as isize) };
+            menu.addItem(&item);
+        }
+        // The menu tracks in a nested run loop, which must not run inside an event handler.
+        app_delegate.run_after_handler(move || unsafe {
+            NSMenu::popUpContextMenu_withEvent_forView(&menu, &event, &anchor)
+        });
+    }
+}
+
+/// A hidden, non-editable text view holding `text`, all selected, at `event`'s location. It sits
+/// behind `view`, the content view, so it never takes a click.
+fn selection_view(view: &WinitView, event: &NSEvent, text: &str) -> Option<Retained<NSTextView>> {
+    let frame_view = unsafe { view.superview() }?;
+    let mtm = MainThreadMarker::from(view);
+    let string = NSString::from_str(text);
+    let text_view = unsafe { NSTextView::initWithFrame(mtm.alloc(), NSRect::ZERO) };
+    unsafe {
+        text_view.setString(&string);
+        text_view.setEditable(false);
+        text_view.setDrawsBackground(false);
+        text_view.setAlphaValue(0.0);
+        text_view.setFont(NSFont::userFixedPitchFontOfSize(0.0).as_deref());
+        // One unwrapped line per selected line.
+        text_view.setHorizontallyResizable(true);
+        if let Some(container) = text_view.textContainer() {
+            container.setWidthTracksTextView(false);
+            container.setContainerSize(NSSize::new(CGFloat::MAX, CGFloat::MAX));
+        }
+        text_view.sizeToFit();
+        text_view.setSelectedRange(NSRange::new(0, string.length()));
+        let point = frame_view.convertPoint_fromView(event.locationInWindow(), None);
+        let height = if frame_view.isFlipped() { 0.0 } else { text_view.frame().size.height };
+        text_view.setFrameOrigin(NSPoint::new(point.x, point.y - height));
+        frame_view.addSubview_positioned_relativeTo(
+            &text_view,
+            NSWindowOrderingMode::NSWindowBelow,
+            Some(view),
+        );
+    }
+    Some(text_view)
 }
 
 /// The frame size whose content is `frame_size`'s content snapped to `snap` in pixels, then

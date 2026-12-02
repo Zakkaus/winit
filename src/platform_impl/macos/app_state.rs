@@ -50,6 +50,7 @@ pub(super) struct AppState {
     after_handler: AfterHandler,
     quit: QuitHook,
     new_window: NewWindowHook,
+    context_menu: ContextMenuHook,
     // NOTE: This is strongly referenced by our `NSWindowDelegate` and our `NSView` subclass, and
     // as such should be careful to not add fields that, in turn, strongly reference those.
 }
@@ -99,6 +100,16 @@ declare_class!(
                 request();
             }
         }
+
+        #[method(winitContextMenuItem:)]
+        fn context_menu_item_chosen(&self, sender: &NSMenuItem) {
+            let index = unsafe { sender.tag() };
+            if let (Some(request), Ok(index)) =
+                (self.ivars().context_menu.request.borrow().as_ref(), usize::try_from(index))
+            {
+                request(index);
+            }
+        }
     }
 );
 
@@ -130,6 +141,7 @@ impl ApplicationDelegate {
             after_handler: AfterHandler::default(),
             quit: QuitHook::default(),
             new_window: NewWindowHook::default(),
+            context_menu: ContextMenuHook::default(),
         });
         unsafe { msg_send_id![super(this), init] }
     }
@@ -215,6 +227,12 @@ impl ApplicationDelegate {
     pub fn intercept_new_window(&self, request: impl Fn() + 'static) {
         let mut slot = self.ivars().new_window.request.borrow_mut();
         assert!(slot.is_none(), "New Window is already intercepted");
+        *slot = Some(Box::new(request));
+    }
+
+    pub fn intercept_context_menu(&self, request: impl Fn(usize) + 'static) {
+        let mut slot = self.ivars().context_menu.request.borrow_mut();
+        assert!(slot.is_none(), "context menus are already intercepted");
         *slot = Some(Box::new(request));
     }
 
@@ -672,6 +690,20 @@ struct NewWindowHook {
     /// The Dock menu's item, then the application menu's if any.
     items: RefCell<Vec<Retained<NSMenuItem>>>,
     dock_menu: RefCell<Option<Retained<NSMenu>>>,
+}
+
+/// The request a context menu's own item sends with its index.
+#[derive(Default)]
+struct ContextMenuHook {
+    request: RefCell<Option<ContextMenuRequest>>,
+}
+
+type ContextMenuRequest = Box<dyn Fn(usize)>;
+
+impl fmt::Debug for ContextMenuHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ContextMenuHook").finish_non_exhaustive()
+    }
 }
 
 impl fmt::Debug for NewWindowHook {

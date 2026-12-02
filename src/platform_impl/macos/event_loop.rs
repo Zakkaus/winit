@@ -165,6 +165,10 @@ impl ActiveEventLoop {
         self.delegate.intercept_new_window(request)
     }
 
+    pub(crate) fn intercept_context_menu(&self, request: impl Fn(usize) + 'static) {
+        self.delegate.intercept_context_menu(request)
+    }
+
     pub(crate) fn set_new_window_title(&self, title: &str) {
         self.delegate.set_new_window_title(title)
     }

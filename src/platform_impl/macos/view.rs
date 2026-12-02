@@ -144,6 +144,9 @@ pub struct ViewState {
 
     /// The state of the `Option` as `Alt`.
     option_as_alt: Cell<OptionAsAlt>,
+
+    /// The latest mouse-down, which a context menu opens from.
+    last_press: RefCell<Option<Retained<NSEvent>>>,
 }
 
 declare_class!(
@@ -854,6 +857,7 @@ impl WinitView {
             accepts_first_mouse,
             _ns_window: WeakId::new(&window.retain()),
             option_as_alt: Cell::new(option_as_alt),
+            last_press: Default::default(),
         });
         let this: Retained<Self> = unsafe { msg_send_id![super(this), init] };
 
@@ -998,6 +1002,11 @@ impl WinitView {
         self.ivars().option_as_alt.set(value)
     }
 
+    /// The latest mouse-down event in this view.
+    pub(super) fn last_press(&self) -> Option<Retained<NSEvent>> {
+        self.ivars().last_press.borrow().clone()
+    }
+
     pub(super) fn option_as_alt(&self) -> OptionAsAlt {
         self.ivars().option_as_alt.get()
     }
@@ -1132,6 +1141,9 @@ impl WinitView {
 
     fn mouse_click(&self, event: &NSEvent, button_state: ElementState) {
         let button = mouse_button(event);
+        if button_state == ElementState::Pressed {
+            *self.ivars().last_press.borrow_mut() = Some(event.retain());
+        }
 
         self.update_modifiers(event, false);
 

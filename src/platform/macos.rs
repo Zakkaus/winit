@@ -182,6 +182,16 @@ pub trait WindowExtMacOS {
     /// resizes to the system. Zoom, fullscreen and tiling are not live resizes and keep the
     /// size the system picks.
     fn set_resize_snap(&self, snap: Option<ResizeSnap>);
+
+    /// Show a context menu for the latest mouse-down in the window, once the event handler
+    /// returns: `items`, titled in order, whose choice
+    /// [`ActiveEventLoopExtMacOS::intercept_context_menu`] reports.
+    ///
+    /// With a `selection`, the system's Look Up and Translate items for it come first and its
+    /// Services follow, as in a text view; they work on a hidden, non-editable text view that
+    /// holds the selection at the pointer and stays behind the content view until the next
+    /// menu. Without one, the menu has only `items`. Does nothing before the first mouse-down.
+    fn show_context_menu(&self, items: &[&str], selection: Option<&str>);
 }
 
 impl WindowExtMacOS for Window {
@@ -273,6 +283,16 @@ impl WindowExtMacOS for Window {
     #[inline]
     fn set_resize_snap(&self, snap: Option<ResizeSnap>) {
         self.window.maybe_queue_on_main(move |w| w.set_resize_snap(snap))
+    }
+
+    #[inline]
+    fn show_context_menu(&self, items: &[&str], selection: Option<&str>) {
+        let items: Vec<String> = items.iter().map(|&item| item.to_owned()).collect();
+        let selection = selection.map(str::to_owned);
+        self.window.maybe_queue_on_main(move |w| {
+            let items: Vec<&str> = items.iter().map(String::as_str).collect();
+            w.show_context_menu(&items, selection.as_deref())
+        })
     }
 }
 
@@ -593,6 +613,17 @@ pub trait ActiveEventLoopExtMacOS {
     /// The Dock menu always gets the item. The application menu gets it after About only
     /// with the default menu ([`EventLoopBuilderExtMacOS::with_default_menu`]).
     fn set_new_window_title(&self, title: &str);
+    /// Send `event(index)` through `proxy` when the user chooses the item at `index` of the
+    /// items given to [`WindowExtMacOS::show_context_menu`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if context menus are already intercepted.
+    fn intercept_context_menu<T: 'static, F: Fn(usize) -> T + 'static>(
+        &self,
+        proxy: EventLoopProxy<T>,
+        event: F,
+    );
 }
 
 impl ActiveEventLoopExtMacOS for ActiveEventLoop {
@@ -642,6 +673,16 @@ impl ActiveEventLoopExtMacOS for ActiveEventLoop {
 
     fn set_new_window_title(&self, title: &str) {
         self.p.set_new_window_title(title)
+    }
+
+    fn intercept_context_menu<T: 'static, F: Fn(usize) -> T + 'static>(
+        &self,
+        proxy: EventLoopProxy<T>,
+        event: F,
+    ) {
+        self.p.intercept_context_menu(move |index| {
+            let _ = proxy.send_event(event(index));
+        })
     }
 }
 
